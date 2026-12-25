@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Booky — Privacy Policy</title>
+  <style>
+    :root {
+      --bg: #f7f8fa;
+      --card: #ffffff;
+      --fg: #1a1a1a;
+      --muted: #5c5c5c;
+      --line: #e4e6eb;
+      --accent: #2f6df6;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      color: var(--fg);
+      background: linear-gradient(180deg, #eef3ff 0%, var(--bg) 220px);
+    }
+    main {
+      max-width: 720px;
+      margin: 0 auto;
+      padding: 48px 20px 80px;
+    }
+    h1 { font-size: 1.75rem; margin: 0 0 8px; }
+    h2 { font-size: 1.1rem; margin: 28px 0 8px; }
+    p, li { color: var(--fg); }
+    .muted { color: var(--muted); }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 20px 22px;
+      margin-top: 18px;
+    }
+    a { color: var(--accent); }
+    ul { padding-left: 1.2em; }
+    code {
+      font-size: 0.9em;
+      padding: 1px 5px;
+      border: 1px solid var(--line);
+      border-radius: 4px;
+      background: #f3f4f6;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Booky privacy policy</h1>
+    <p class="muted">Last updated: December 25, 2026 · Contact: <a href="mailto:manningwg@gmail.com">manningwg@gmail.com</a></p>
+
+    <div class="card">
+      <p><strong>Booky</strong> is a Chrome extension that sorts bookmarks from an Inbox folder into your other bookmark folders. Booky does not operate a backend server, does not create user accounts, and does not sell or share your data.</p>
+    </div>
+
+    <h2>What Booky stores on your device</h2>
+    <ul>
+      <li>Settings (provider choice, model name, folder preferences, confidence threshold) in <code>chrome.storage.sync</code> or <code>chrome.storage.local</code>.</li>
+      <li>Optional API keys for Bring-Your-Own-Key (BYOK) cloud providers in <code>chrome.storage.local</code> only — never synced across devices.</li>
+      <li>A short activity log of recent moves, correction hints, and held low-confidence suggestions in <code>chrome.storage.local</code>.</li>
+    </ul>
+    <p>Booky reads your bookmark titles, URLs, and folder names through Chrome’s bookmarks API solely to classify and move bookmarks you place in the configured Inbox folder.</p>
+
+    <h2>Chrome Built-in AI (default)</h2>
+    <p>New installs default to <strong>Chrome Built-in AI</strong> (the Prompt API / <code>LanguageModel</code>, powered by Gemini Nano on supported desktop Chrome builds). When this provider is used:</p>
+    <ul>
+      <li>Classification runs <strong>on-device</strong>.</li>
+      <li>Bookmark titles, URLs, and folder names are <strong>not sent</strong> to Booky or to a third-party API.</li>
+      <li>Chrome may download the on-device model once; after that, sorting does not require a network call for classification.</li>
+    </ul>
+
+    <h2>Local keyword matching (fallback)</h2>
+    <p>If Built-in AI is unavailable, not yet downloaded, or fails, Booky falls back to an on-device keyword and site matcher. That path also keeps all data on your device and makes no network requests.</p>
+
+    <h2>Optional cloud / local LLM providers (BYOK)</h2>
+    <p>If you choose Anthropic, OpenAI, Google Gemini, OpenRouter, Groq, Ollama, or a custom OpenAI-compatible endpoint, Booky sends only what is needed to classify a batch:</p>
+    <ul>
+      <li>Titles and URLs of bookmarks currently in Inbox</li>
+      <li>Your folder names (and a few example bookmark titles/hostnames per folder)</li>
+      <li>Correction hints you created by undoing or moving auto-filed bookmarks</li>
+    </ul>
+    <p>Those requests go <strong>directly from your browser</strong> to the endpoint you configured. Booky does not proxy them. Host access is requested only for the origin you save (via optional host permissions). API keys leave your device only as part of those authenticated requests to that endpoint.</p>
+
+    <h2>What Booky does not do</h2>
+    <ul>
+      <li>No Booky account, analytics backend, or remote logging of your bookmarks</li>
+      <li>No advertising identifiers or cross-site tracking</li>
+      <li>No sale of personal information</li>
+    </ul>
+
+    <h2>Permissions (why they exist)</h2>
+    <ul>
+      <li><strong>bookmarks</strong> — read folder structure and move items out of Inbox</li>
+      <li><strong>storage</strong> — save settings, keys, suggestions, and the activity log</li>
+      <li><strong>alarms</strong> — periodic Inbox sweep so items are not stuck</li>
+      <li><strong>sidePanel</strong> — optional Side Panel UI for reviewing moves and held items</li>
+      <li><strong>optional host permissions</strong> — only when you configure a network LLM endpoint</li>
+    </ul>
+
+    <h2>Contact</h2>
+    <p>Questions or privacy requests: <a href="mailto:manningwg@gmail.com">manningwg@gmail.com</a>.</p>
+  </main>
+</body>
+</html>

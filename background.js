@@ -1,13 +1,16 @@
 // Booky service worker: watches the Inbox folder and files whatever lands there.
 
-import { getSettings, saveSettings, getApiKey, llmConfigured, appendLog, getLog, addCorrection, getCorrections, getRejected } from './settings.js';
+import {
+  getSettings, saveSettings, getApiKey, llmConfigured, appendLog, getLog,
+  addCorrection, getCorrections, getRejected, getSuggestions, setSuggestions, clearSuggestion,
+} from './settings.js';
 import { resolveInbox, resolveRoot, collectFolders, ensureFolder, getChildren, getNode } from './bookmarks.js';
-import { classifyWithLLM, classifyLocally, rankLocally, testProvider } from './classifier.js';
+import { classifyWithLLM, classifyLocally, rankLocally, testProvider, chromeAiStatus, ensureChromeAiModel } from './classifier.js';
 import { providerInfo, resolveBaseUrl, originPattern } from './providers.js';
 
 const SWEEP_ALARM = 'booky-sweep';
 const SWEEP_PERIOD_MIN = 15;
-const MAX_BATCH = 40;
+const MAX_BATCH_DEFAULT = 40;
 
 // Bookmark ids we are moving ourselves, so onMoved can tell our moves from the user's.
 const selfMoves = new Set();
@@ -37,8 +40,12 @@ chrome.runtime.onStartup.addListener(async () => {
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'sync' && changes.enabled) refreshBadge().catch(() => {});
-  // A new key, provider, or model means the classifier just changed: re-sort what's waiting.
-  if ((area === 'local' && changes.apiKeys) || (area === 'sync' && (changes.provider || changes.model || changes.baseUrl))) {
+  // A new key, provider, model, or confidence threshold means the classifier just
+  // changed: re-sort what's waiting.
+  if (
+    (area === 'local' && changes.apiKeys) ||
+    (area === 'sync' && (changes.provider || changes.model || changes.baseUrl || changes.confidenceThreshold))
+  ) {
     setSeen({}).then(() => scheduleSort(500)).catch(() => {});
   }
 });
@@ -86,11 +93,16 @@ chrome.bookmarks.onMoved.addListener(async (id, info) => {
     const entry = log.find((e) => e.bookmarkId === id && e.to === info.oldParentId && !e.undone);
     if (entry) await rejectFolder(id, entry, 'moved back to Inbox by the person');
     await forgetSeen(id);
+    await clearSuggestion(id);
     if (settings.enabled) scheduleSort(settings.debounceMs);
     return;
   }
 
-  if (info.oldParentId === inbox.id) return; // user filed it by hand; nothing to learn from that
+  if (info.oldParentId === inbox.id) {
+    // User filed it by hand (or via our one-click suggestion UI).
+    await clearSuggestion(id);
+    return;
+  }
 
   // Did the user move something *we* filed? If so, remember it as a correction.
   const log = await getLog();
@@ -109,12 +121,13 @@ chrome.bookmarks.onMoved.addListener(async (id, info) => {
   });
 });
 
-chrome.bookmarks.onRemoved.addListener(() => {
+chrome.bookmarks.onRemoved.addListener(async (id) => {
+  await clearSuggestion(id).catch(() => {});
   refreshBadge().catch(() => {});
 });
 
 // ---------------------------------------------------------------------------
-// Messages from popup / options
+// Messages from popup / options / side panel
 // ---------------------------------------------------------------------------
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -131,9 +144,29 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       case 'fileTo':
         await fileTo(msg.bookmarkId, msg.folderId, msg.newFolderName);
         return sendResponse(await getStatus());
+      case 'chromeAiStatus':
+        return sendResponse(await chromeAiStatus());
+      case 'ensureChromeAi':
+        return sendResponse(await ensureChromeAiModel());
+      case 'openSidePanel': {
+        // Must run from a user gesture (popup button click).
+        const windowId = msg.windowId;
+        if (typeof windowId === 'number') {
+          await chrome.sidePanel.open({ windowId });
+        } else {
+          const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+          if (tab?.windowId != null) await chrome.sidePanel.open({ windowId: tab.windowId });
+          else if (tab?.id != null) await chrome.sidePanel.open({ tabId: tab.id });
+          else throw new Error('No active window to open the side panel in');
+        }
+        return sendResponse({ ok: true });
+      }
       case 'testProvider': {
         const settings = await getSettings();
         const info = providerInfo(settings.provider);
+        if (info.api === 'chrome-ai') {
+          return sendResponse(await testProvider({ provider: settings.provider }));
+        }
         const apiKey = await getApiKey(settings.provider);
         if (info.needsKey && !apiKey) return sendResponse({ ok: false, error: 'No API key saved' });
         if (!settings.model) return sendResponse({ ok: false, error: 'No model set' });
@@ -191,40 +224,56 @@ async function sortInboxOnce({ force }) {
   // their current form. "Sort now" (force) asks about everything again.
   const seen = await getSeen();
   for (const id of Object.keys(seen)) if (!inInbox.some((n) => n.id === id)) delete seen[id]; // prune
+  const info = providerInfo(settings.provider);
+  const maxBatch = info.batchSize || MAX_BATCH_DEFAULT;
   const items = inInbox
     .filter((n) => force || seen[n.id] !== fingerprint(n))
-    .slice(0, MAX_BATCH);
+    .slice(0, maxBatch);
   if (!items.length) {
     await setSeen(seen);
+    await pruneSuggestions(inInbox.map((n) => n.id));
     await setState({ lastRun: Date.now(), lastSkipped: inInbox.length });
     return;
   }
 
   const folders = await collectFolders(root.id, inbox.id);
+  const threshold = clampThreshold(settings.confidenceThreshold);
 
   let decisions;
   let mode = 'local';
   let lastError = null;
 
   if (await llmConfigured(settings)) {
-    const label = providerInfo(settings.provider).label;
+    const label = info.label;
     try {
-      const baseUrl = resolveBaseUrl(settings);
-      const denied = await missingHostPermission(baseUrl);
-      if (denied) throw new Error(denied);
-      decisions = await classifyWithLLM({
-        items,
-        folders,
-        corrections: await getCorrections(),
-        rejected,
-        provider: settings.provider,
-        baseUrl,
-        apiKey: await getApiKey(settings.provider),
-        model: settings.model,
-        allowNewFolders: settings.allowNewFolders,
-        examplesPerFolder: settings.examplesPerFolder,
-      });
-      mode = 'llm';
+      if (info.api !== 'chrome-ai') {
+        const baseUrl = resolveBaseUrl(settings);
+        const denied = await missingHostPermission(baseUrl);
+        if (denied) throw new Error(denied);
+        decisions = await classifyWithLLM({
+          items,
+          folders,
+          corrections: await getCorrections(),
+          rejected,
+          provider: settings.provider,
+          baseUrl,
+          apiKey: await getApiKey(settings.provider),
+          model: settings.model,
+          allowNewFolders: settings.allowNewFolders,
+          examplesPerFolder: settings.examplesPerFolder,
+        });
+      } else {
+        decisions = await classifyWithLLM({
+          items,
+          folders,
+          corrections: await getCorrections(),
+          rejected,
+          provider: settings.provider,
+          allowNewFolders: settings.allowNewFolders,
+          examplesPerFolder: settings.examplesPerFolder,
+        });
+      }
+      mode = info.api === 'chrome-ai' ? 'chrome-ai' : 'llm';
     } catch (err) {
       lastError = `${label} failed (${err.message}); used local matching instead`;
       console.warn('[booky]', lastError);
@@ -247,12 +296,36 @@ async function sortInboxOnce({ force }) {
     await setSeen(seen);
   }
 
-  // Apply. New folders created in this run are cached so a batch shares them.
+  // Apply. Low-confidence picks stay in Inbox with a stored suggestion.
+  const suggestions = await getSuggestions();
+  for (const id of Object.keys(suggestions)) {
+    if (!inInbox.some((n) => n.id === id)) delete suggestions[id];
+  }
+
   const createdThisRun = new Map();
   let moved = 0;
+  let held = 0;
+
   for (const item of items) {
     const d = decisions.get(item.id);
-    if (!d) continue;
+    if (!d) {
+      delete suggestions[item.id];
+      continue;
+    }
+
+    const confidence = typeof d.confidence === 'number' ? d.confidence : 0;
+    if (confidence < threshold) {
+      const heldSuggestion = await buildSuggestion(d, folders, root.id);
+      if (heldSuggestion) {
+        suggestions[item.id] = heldSuggestion;
+        held++;
+      } else {
+        delete suggestions[item.id];
+      }
+      continue;
+    }
+
+    delete suggestions[item.id];
 
     let targetId = d.folderId;
     let targetCreated = false;
@@ -292,8 +365,60 @@ async function sortInboxOnce({ force }) {
     });
   }
 
-  await setState({ lastRun: Date.now(), lastMode: mode, lastError, lastMoved: moved, lastSkipped: 0 });
+  await setSuggestions(suggestions);
+  await setState({
+    lastRun: Date.now(),
+    lastMode: mode,
+    lastError,
+    lastMoved: moved,
+    lastHeld: held,
+    lastSkipped: 0,
+    confidenceThreshold: threshold,
+  });
   await refreshBadge();
+}
+
+async function buildSuggestion(d, folders, rootId) {
+  if (d.folderId) {
+    const folder = folders.find((f) => f.id === d.folderId);
+    return {
+      folderId: d.folderId,
+      toPath: folder?.path || await folderPath(d.folderId),
+      confidence: d.confidence,
+      reason: d.reason,
+      method: d.method,
+    };
+  }
+  if (d.newFolderName) {
+    return {
+      newFolderName: d.newFolderName,
+      toPath: d.newFolderName,
+      confidence: d.confidence,
+      reason: d.reason,
+      method: d.method,
+      wouldCreate: true,
+      rootId,
+    };
+  }
+  return null;
+}
+
+async function pruneSuggestions(inboxIds) {
+  const suggestions = await getSuggestions();
+  let changed = false;
+  for (const id of Object.keys(suggestions)) {
+    if (!inboxIds.includes(id)) {
+      delete suggestions[id];
+      changed = true;
+    }
+  }
+  if (changed) await setSuggestions(suggestions);
+}
+
+function clampThreshold(n) {
+  const v = typeof n === 'number' ? n : parseFloat(n);
+  if (Number.isNaN(v)) return 0.7;
+  return Math.min(1, Math.max(0, v));
 }
 
 // ---- "Already looked at" bookkeeping (chrome.storage.local, keyed by bookmark id) ----
@@ -339,6 +464,7 @@ async function undo(ts, bookmarkId) {
   await chrome.storage.local.set({ log });
   // Back in the inbox with that folder ruled out: try again right away.
   await forgetSeen(bookmarkId);
+  await clearSuggestion(bookmarkId);
   scheduleSort(500);
 }
 
@@ -392,42 +518,57 @@ async function getStatus() {
   const kids = await getChildren(inbox.id);
   const { state } = await chrome.storage.local.get('state');
   const useLLM = await llmConfigured(settings);
+  const info = providerInfo(settings.provider);
+  const suggestions = await getSuggestions();
+  const chromeAi = info.api === 'chrome-ai' ? await chromeAiStatus() : null;
 
-  // What's still waiting, with the local matcher's top guesses so the popup can
-  // explain itself and offer one-click filing.
+  // What's still waiting, with suggestions / local guesses so the UI can offer
+  // one-click filing for held low-confidence picks.
   const root = await resolveRoot(settings, inbox);
   const folders = await collectFolders(root.id, inbox.id);
   const seen = await getSeen();
+  const threshold = clampThreshold(settings.confidenceThreshold);
   const pending = kids
     .filter((k) => k.url)
-    .map((k) => ({
-      id: k.id,
-      title: k.title,
-      url: k.url,
-      seen: seen[k.id] === fingerprint(k),
-      rejectedPaths: [...(rejected.get(k.id) || [])].map((id) => folders.find((f) => f.id === id)?.path).filter(Boolean),
-      guesses: rankLocally({ id: k.id, title: k.title, url: k.url }, folders)
-        .filter((g) => g.score > 0 && !rejected.get(k.id)?.has(g.folderId))
-        .slice(0, 3),
-    }));
+    .map((k) => {
+      const suggestion = suggestions[k.id] || null;
+      return {
+        id: k.id,
+        title: k.title,
+        url: k.url,
+        seen: seen[k.id] === fingerprint(k),
+        held: Boolean(suggestion),
+        suggestion,
+        rejectedPaths: [...(rejected.get(k.id) || [])].map((id) => folders.find((f) => f.id === id)?.path).filter(Boolean),
+        guesses: rankLocally({ id: k.id, title: k.title, url: k.url }, folders)
+          .filter((g) => g.score > 0 && !rejected.get(k.id)?.has(g.folderId))
+          .slice(0, 3),
+      };
+    });
+
+  let mode = 'local';
+  if (useLLM) mode = info.api === 'chrome-ai' ? 'chrome-ai' : 'llm';
 
   return {
     enabled: settings.enabled,
     inboxName: inbox.title,
     inboxId: inbox.id,
     inboxCount: pending.length,
-    mode: useLLM ? 'llm' : 'local',
+    mode,
     model: settings.model,
-    providerLabel: providerInfo(settings.provider).label,
+    provider: settings.provider,
+    providerLabel: info.label,
     minScore: settings.localMinScore,
+    confidenceThreshold: threshold,
+    chromeAi,
     pending,
     folders: folders.map((f) => ({ id: f.id, path: f.path })),
     ...(state || {}),
-    log: (await getLog()).slice(0, 30),
+    log: (await getLog()).slice(0, 40),
   };
 }
 
-/** User picked a folder from the popup. Counts as a manual move (not a correction). */
+/** User picked a folder from the popup / side panel. Counts as a manual move. */
 async function fileTo(bookmarkId, folderId, newFolderName) {
   const settings = await getSettings();
   const inbox = await resolveInbox(settings);
@@ -437,6 +578,7 @@ async function fileTo(bookmarkId, folderId, newFolderName) {
     targetId = (await ensureFolder(root.id, newFolderName)).node.id;
   }
   if (!targetId) return;
+  await clearSuggestion(bookmarkId);
   // Not a selfMove: onMoved should treat it as the user's own filing.
   await chrome.bookmarks.move(bookmarkId, { parentId: targetId });
 }

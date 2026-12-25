@@ -1,10 +1,9 @@
 {
   "manifest_version": 3,
   "name": "Booky — Auto-sort Bookmarks",
-  "version": "0.1.0",
-  "description": "Drop bookmarks into an Inbox folder and Booky files them into your existing folders (or creates sensible new ones).",
-  "permissions": ["bookmarks", "storage", "alarms"],
-  "host_permissions": ["https://api.anthropic.com/*"],
+  "version": "0.2.0",
+  "description": "Drop bookmarks into an Inbox folder and Booky files them with Chrome Built-in AI (or your own LLM) into your existing folders.",
+  "permissions": ["bookmarks", "storage", "alarms", "sidePanel"],
   "optional_host_permissions": ["https://*/*", "http://*/*"],
   "background": {
     "service_worker": "background.js",
@@ -19,6 +18,9 @@
       "48": "icons/icon48.png",
       "128": "icons/icon128.png"
     }
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
   },
   "options_ui": {
     "page": "options.html",
