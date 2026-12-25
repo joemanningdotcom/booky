@@ -16,6 +16,7 @@ export const DEFAULTS = {
   debounceMs: 4000,          // wait after a bookmark lands in Inbox before filing it
   examplesPerFolder: 8,      // how many existing bookmarks per folder to show the classifier
   localMinScore: 4,          // heuristic fallback: minimum score to file into an existing folder
+  confidenceThreshold: 0.7,  // below this, keep in Inbox with a one-click suggestion
 };
 
 const LOCAL_KEYS = new Set(['inboxFolderId', 'rootFolderId']);
@@ -63,8 +64,27 @@ export async function setApiKey(provider, apiKey) {
 /** True when the configured provider is usable: has a key, or doesn't need one. */
 export async function llmConfigured(settings) {
   const info = providerInfo(settings.provider);
+  if (info.api === 'chrome-ai') return true;
   if (!info.needsKey) return Boolean(settings.model);
   return Boolean(settings.model && (await getApiKey(settings.provider)));
+}
+
+// ---- Held low-confidence suggestions (stay in Inbox until the user acts) ----
+
+export async function getSuggestions() {
+  const { suggestions } = await chrome.storage.local.get('suggestions');
+  return suggestions || {};
+}
+
+export async function setSuggestions(suggestions) {
+  await chrome.storage.local.set({ suggestions });
+}
+
+export async function clearSuggestion(bookmarkId) {
+  const suggestions = await getSuggestions();
+  if (!(bookmarkId in suggestions)) return;
+  delete suggestions[bookmarkId];
+  await setSuggestions(suggestions);
 }
 
 // ---- Activity log (last 200 moves) ----

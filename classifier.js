@@ -4,12 +4,18 @@
 //         folders = [{ id, title, path, depth, bookmarks: [{title,url}] }]   (candidates)
 // Output: Map<itemId, { folderId?: string, newFolderName?: string, confidence, reason, method }>
 //
-// Two backends: an LLM (any provider from providers.js, if configured) and a local
-// token-overlap heuristic. Both see the same folder list, so renaming a folder is
-// picked up automatically — nothing is keyed by folder name.
+// Backends: Chrome Built-in AI (Prompt API / Gemini Nano), cloud/local LLMs from
+// providers.js, and a local token-overlap heuristic. All see the same folder list,
+// so renaming a folder is picked up automatically — nothing is keyed by folder name.
 
 import { hostnameOf } from './bookmarks.js';
 import { providerInfo } from './providers.js';
+
+/** Options passed to LanguageModel.availability / create for text-only English. */
+export const CHROME_AI_OPTIONS = {
+  expectedInputs: [{ type: 'text', languages: ['en'] }],
+  expectedOutputs: [{ type: 'text', languages: ['en'] }],
+};
 
 // ---------------------------------------------------------------------------
 // LLM backend — shared prompt, two wire formats
@@ -119,18 +125,22 @@ function parseDecisions(text) {
 }
 
 /** Map raw model decisions onto folder ids, dropping anything unusable. */
-function toDecisionMap(decisions, { items, folders, rejected, allowNewFolders }) {
+function toDecisionMap(decisions, { items, folders, rejected, allowNewFolders, method = 'llm' }) {
   const out = new Map();
   const itemIds = new Set(items.map((i) => i.id));
 
   for (const d of decisions) {
     if (!itemIds.has(d.bookmarkId)) continue;
-    const decision = { confidence: d.confidence ?? 0.5, reason: d.reason || '', method: 'llm' };
-    if (d.folderIndex !== null && d.folderIndex !== undefined && folders[d.folderIndex]) {
-      decision.folderId = folders[d.folderIndex].id;
+    const confidence = typeof d.confidence === 'number' ? d.confidence : 0.5;
+    const decision = { confidence, reason: d.reason || '', method };
+    // Chrome AI / some models use -1 instead of null for "propose a new folder".
+    const idx = d.folderIndex === -1 ? null : d.folderIndex;
+    if (idx !== null && idx !== undefined && folders[idx]) {
+      decision.folderId = folders[idx].id;
       if (rejected?.get(d.bookmarkId)?.has(decision.folderId)) continue; // hard guard, whatever the model said
     } else if (allowNewFolders && d.newFolderName) {
-      decision.newFolderName = d.newFolderName;
+      decision.newFolderName = String(d.newFolderName).trim();
+      if (!decision.newFolderName) continue;
     } else {
       continue; // unusable decision; leave in inbox
     }
@@ -145,20 +155,105 @@ function toDecisionMap(decisions, { items, folders, rejected, allowNewFolders })
  */
 export async function classifyWithLLM(args) {
   const info = providerInfo(args.provider);
+  const examplesPerFolder = info.examplesPerFolderCap != null
+    ? Math.min(args.examplesPerFolder, info.examplesPerFolderCap)
+    : args.examplesPerFolder;
   const userMessage = buildUserMessage(args.items, args.folders, args.corrections, {
     allowNewFolders: args.allowNewFolders,
-    examplesPerFolder: args.examplesPerFolder,
+    examplesPerFolder,
     rejected: args.rejected,
   });
-  const text = info.api === 'anthropic'
-    ? await completeAnthropic({ ...args, userMessage })
-    : await completeOpenAI({ ...args, userMessage, extra: info.extra });
-  return toDecisionMap(parseDecisions(text), args);
+
+  let text;
+  let method = 'llm';
+  if (info.api === 'chrome-ai') {
+    text = await completeChromeAI({ userMessage });
+    method = 'chrome-ai';
+  } else if (info.api === 'anthropic') {
+    text = await completeAnthropic({ ...args, userMessage });
+  } else {
+    text = await completeOpenAI({ ...args, userMessage, extra: info.extra });
+  }
+  return toDecisionMap(parseDecisions(text), { ...args, method });
+}
+
+/** Snapshot of Chrome Built-in AI readiness for the Options / Popup UI. */
+export async function chromeAiStatus() {
+  if (typeof LanguageModel === 'undefined') {
+    return {
+      available: false,
+      availability: 'unavailable',
+      label: 'Not supported in this browser',
+      detail: 'Needs desktop Chrome 138+ (Prompt API). Booky will use local keyword matching instead.',
+    };
+  }
+  try {
+    const availability = await LanguageModel.availability(CHROME_AI_OPTIONS);
+    const labels = {
+      available: 'Ready (on-device)',
+      downloadable: 'Model available to download',
+      downloading: 'Downloading on-device model…',
+      unavailable: 'Unavailable on this device',
+    };
+    const details = {
+      available: 'Gemini Nano is installed. Bookmark titles and URLs stay on this device.',
+      downloadable: 'Click “Download on-device model” once (needs a user click). Sorting falls back to local matching until then.',
+      downloading: 'Keep Chrome open while the model finishes downloading.',
+      unavailable: 'This device doesn’t meet Chrome’s Built-in AI requirements. Booky will use local keyword matching, or pick a BYOK provider.',
+    };
+    return {
+      available: availability === 'available',
+      availability,
+      label: labels[availability] || String(availability),
+      detail: details[availability] || '',
+    };
+  } catch (err) {
+    return {
+      available: false,
+      availability: 'unavailable',
+      label: 'Unavailable',
+      detail: String(err?.message || err),
+    };
+  }
+}
+
+/**
+ * Start (or finish) downloading Gemini Nano. Must run from a user gesture when
+ * availability is downloadable/downloading.
+ */
+export async function ensureChromeAiModel(onProgress) {
+  if (typeof LanguageModel === 'undefined') {
+    throw new Error('Chrome Built-in AI is not available in this browser');
+  }
+  const availability = await LanguageModel.availability(CHROME_AI_OPTIONS);
+  if (availability === 'unavailable') {
+    throw new Error('Chrome Built-in AI is unavailable on this device');
+  }
+  const session = await LanguageModel.create({
+    ...CHROME_AI_OPTIONS,
+    monitor(m) {
+      m.addEventListener('downloadprogress', (e) => {
+        try { onProgress?.(e.loaded); } catch { /* ignore UI errors */ }
+      });
+    },
+  });
+  try {
+    session.destroy?.();
+  } catch { /* older builds may lack destroy */ }
+  return chromeAiStatus();
 }
 
 /** Cheap connectivity check for the options page. */
 export async function testProvider({ provider, baseUrl, apiKey, model }) {
   const info = providerInfo(provider);
+  if (info.api === 'chrome-ai') {
+    const status = await chromeAiStatus();
+    if (status.availability === 'available') return { ok: true, detail: status.label };
+    if (status.availability === 'downloadable' || status.availability === 'downloading') {
+      return { ok: false, error: `${status.label}. Use “Download on-device model” first.` };
+    }
+    return { ok: false, error: status.detail || status.label };
+  }
   try {
     const res = info.api === 'anthropic'
       ? await fetch(`${baseUrl}/v1/messages`, {
@@ -175,6 +270,56 @@ export async function testProvider({ provider, baseUrl, apiKey, model }) {
     return { ok: false, error: `${res.status}${await detailSuffix(res)}` };
   } catch (err) {
     return { ok: false, error: describeFetchError(err, baseUrl) };
+  }
+}
+
+// ---- Chrome Built-in AI (Prompt API / LanguageModel / Gemini Nano) ----
+
+// Slightly simpler schema: some Prompt API builds are picky about nullable unions.
+const CHROME_AI_SCHEMA = {
+  type: 'object',
+  properties: {
+    decisions: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          bookmarkId: { type: 'string' },
+          folderIndex: { type: 'number', description: 'Index of an existing folder, or -1 when proposing a new one.' },
+          newFolderName: { type: 'string', description: 'Name for a new folder; empty string when using an existing one.' },
+          confidence: { type: 'number' },
+          reason: { type: 'string' },
+        },
+        required: ['bookmarkId', 'folderIndex', 'newFolderName', 'confidence', 'reason'],
+      },
+    },
+  },
+  required: ['decisions'],
+};
+
+async function completeChromeAI({ userMessage }) {
+  if (typeof LanguageModel === 'undefined') {
+    throw new Error('Chrome Built-in AI (LanguageModel) is not available');
+  }
+  const availability = await LanguageModel.availability(CHROME_AI_OPTIONS);
+  if (availability !== 'available') {
+    throw new Error(
+      availability === 'downloadable' || availability === 'downloading'
+        ? `on-device model is ${availability} — open Settings and download it`
+        : 'Chrome Built-in AI is unavailable on this device',
+    );
+  }
+
+  const session = await LanguageModel.create({
+    ...CHROME_AI_OPTIONS,
+    initialPrompts: [{ role: 'system', content: SYSTEM_PROMPT }],
+  });
+  try {
+    const text = await session.prompt(userMessage, { responseConstraint: CHROME_AI_SCHEMA });
+    if (!text) throw new Error('the on-device model returned no text');
+    return text;
+  } finally {
+    try { session.destroy?.(); } catch { /* ignore */ }
   }
 }
 

@@ -2,11 +2,9 @@
 
 Save every bookmark into one **Inbox** folder. Booky files it into the right folder for you — using the folders you already have, or creating a sensible new one when nothing fits. Rename, merge, or nest folders whenever you like; Booky reads the current names every time it sorts, so it just follows along.
 
-Bring your own AI: Claude, OpenAI, Gemini, Groq, OpenRouter, a free local model via Ollama, or any OpenAI-compatible server. No account with Booky, no server in the middle — your browser talks to the provider you chose, and to nothing else.
+**v0.2.0 default:** [Chrome Built-in AI](https://developer.chrome.com/docs/ai/prompt-api) (Prompt API / Gemini Nano) — free, on-device, no API key. Optional Bring-Your-Own-Key providers (Claude, OpenAI, Gemini, Groq, OpenRouter, Ollama, or any OpenAI-compatible server) remain available. No account with Booky, no server in the middle.
 
 ## Install (unpacked)
-
-Booky isn't on the Chrome Web Store (yet). Loading it yourself takes a minute:
 
 1. Download this repo (**Code → Download ZIP** and unzip it, or `git clone`).
 2. Open `chrome://extensions`, turn on **Developer mode** (top right).
@@ -14,60 +12,63 @@ Booky isn't on the Chrome Web Store (yet). Loading it yourself takes a minute:
 4. Booky creates an **Inbox** folder on your Bookmarks Bar if you don't already have a folder called `Inbox`. (Change the name or pick a different folder in Settings.)
 5. Save a bookmark into Inbox once. Chrome's bookmark bubble remembers the last folder you used, so from then on the star button defaults to Inbox.
 
-Works in any Chromium browser that supports Manifest V3 extensions (Chrome, Edge, Brave, Arc, …).
+Works in Chromium browsers that support Manifest V3. Chrome Built-in AI needs desktop Chrome 138+ (web: 148+) on a supported device; otherwise Booky falls back to local matching (or a provider you configure).
 
-## Recommended: connect an AI provider
+### Chrome Web Store package
 
-Right-click the Booky icon → **Options** → pick a provider → paste a key → **Test** → **Save**.
+```bash
+./scripts/package.sh
+```
 
-With a model connected, Booky shows it each bookmark's title and URL next to your folder names (plus a few example bookmarks from each folder) and files it the way you would. Without one, Booky falls back to local keyword/site matching, which is fine for folders that already have examples but weaker for new categories. If the API call fails for any reason, Booky uses the local matcher for that batch rather than leaving things unsorted, and tells you why in the popup.
+Creates `dist/booky-0.2.0.zip` with only the extension runtime files. Store listing copy lives in [`STORE_LISTING.md`](STORE_LISTING.md); the privacy policy (for GitHub Pages) is [`docs/privacy.html`](docs/privacy.html).
 
-| Provider | Notes | Get a key |
-|---|---|---|
-| **Anthropic (Claude)** | Default. `claude-opus-5` is preset; `claude-haiku-4-5` is the cheapest option. | [console.anthropic.com](https://console.anthropic.com/settings/keys) |
-| **OpenAI** | `gpt-5-mini` / `gpt-5-nano` are cheap and plenty for this. | [platform.openai.com](https://platform.openai.com/api-keys) |
-| **Google Gemini** | `gemini-2.5-flash` / `flash-lite`; a generous free tier at the time of writing. | [aistudio.google.com](https://aistudio.google.com/apikey) |
-| **Groq** | Very fast open-weight models. | [console.groq.com](https://console.groq.com/keys) |
-| **OpenRouter** | One key, hundreds of models from every vendor. | [openrouter.ai](https://openrouter.ai/keys) |
-| **Ollama** | Free and fully local. Install Ollama, `ollama pull llama3.2`, pick Ollama in Settings. No key needed. | [ollama.com](https://ollama.com/download) |
-| **Custom** | Any OpenAI-compatible `/v1` endpoint: LM Studio, vLLM, llama.cpp, LiteLLM, a company proxy, … | — |
+## Classifier options
 
-The model field is free text with suggestions, so a model that came out after this README still works — just type its id.
+Right-click the Booky icon → **Options**.
 
-**Cost.** A sort is one request per batch (up to 40 bookmarks), with your folder names and a handful of example titles as context. On the small/fast tiers of any provider it's a fraction of a cent per batch; you can lower "example bookmarks per folder" in Settings to shave it further.
+| Provider | Notes |
+|---|---|
+| **Chrome Built-in AI** | **Default.** On-device Gemini Nano via `LanguageModel`. No key. Download the model once from Settings if Chrome reports it as downloadable. |
+| **Anthropic (Claude)** | Default model `claude-haiku-5-5`; Opus / Sonnet remain selectable. |
+| **OpenAI** | Fast/cheap presets such as `gpt-6-luna`, `gpt-6.1-terra`. |
+| **Google Gemini** | `gemini-3.8-flash` / `gemini-3.5-flash-lite`, etc. |
+| **Groq / OpenRouter / Ollama / Custom** | Same as before — any OpenAI-compatible `/v1` endpoint. |
 
-**Privacy.** Keys are stored in `chrome.storage.local` for this browser profile only (never synced) and are only ever sent to the endpoint of the provider you chose. Booky asks for permission to reach that host when you save Settings; it has no other network access. What gets sent per sort: the titles and URLs of the bookmarks in your Inbox, your folder names, a few example bookmark titles/hostnames per folder, and any corrections you've made.
+Without a usable AI provider, Booky uses local keyword/site matching. If a configured provider fails, Booky uses the local matcher for that batch and shows why in the popup / Side Panel.
 
-**Ollama tip.** If Test says it can't reach Ollama, make sure the Ollama app is running. Ollama allows Chrome extensions by default; if you've customised `OLLAMA_ORIGINS`, add `chrome-extension://*` to it.
+**Confidence threshold.** Suggestions below the threshold (default `0.7`) stay in Inbox with one-click Accept buttons instead of being auto-moved.
+
+**Privacy.** Built-in AI and local matching keep titles/URLs on-device. BYOK keys live in `chrome.storage.local` (never synced) and are only sent to the endpoint you chose. Booky asks for permission to reach that host when you save Settings. Full policy: [`docs/privacy.html`](docs/privacy.html).
 
 ## How it behaves
 
-- **Trigger:** a bookmark created in (or moved into) Inbox starts a short countdown (default 4 s, so you can finish editing the title). Editing the title restarts it. A background sweep also runs every 15 minutes and on browser start, so nothing gets stuck.
-- **No wasted requests:** the model is only called when there's a bookmark it hasn't looked at yet (new, retitled, undone, or dragged back in). A bookmark the model left in Inbox stays there quietly until you click **Sort now**, which asks about everything again. An empty Inbox never triggers a request.
-- **Candidates:** every folder under the "categories" root (default: the same parent as Inbox, e.g. the Bookmarks Bar), including nested ones. Inbox itself is excluded.
-- **New folders:** created next to your existing ones only when nothing fits. Turn this off in Settings to force everything into existing folders.
-- **Learning:** if you move a bookmark out of the folder Booky picked, that's recorded as a correction and shown to the classifier next time. Undoing from the popup counts too.
-- **Undo:** the popup lists recent moves with an Undo button. Undo means "not that folder": the bookmark goes back to Inbox, that folder is excluded for it, and it's re-sorted immediately. Dragging a bookmark back into Inbox yourself does the same thing.
-- **Renaming:** folders are tracked by id, not name. Rename freely.
+- **Trigger:** a bookmark created in (or moved into) Inbox starts a short countdown (default 4 s). A background sweep also runs every 15 minutes and on browser start.
+- **No wasted requests:** the model is only called for bookmarks it hasn't looked at yet. **Sort now** asks about everything again.
+- **Built-in AI batches:** small batches (about 6 bookmarks) to fit Gemini Nano's context window.
+- **Side Panel:** open from the popup for room to review recent moves, undo, and clear held Inbox items.
+- **Learning:** Undo or drag a bookmark out of Booky's pick → recorded as a correction for next time.
+- **Renaming:** folders are tracked by id, not name.
 
 ## Files
 
-No build step — it's plain ES modules that Chrome loads directly.
+No build step — plain ES modules Chrome loads directly.
 
 | File | Purpose |
 |---|---|
-| `manifest.json` | MV3 manifest |
-| `background.js` | Service worker: bookmark events, debounce, sweep alarm, applying moves, undo, corrections |
-| `classifier.js` | LLM backend (Anthropic Messages API + OpenAI-compatible chat completions, structured JSON output) and the local heuristic backend |
-| `providers.js` | Provider presets: endpoints, suggested models, which wire format to use |
-| `bookmarks.js` | Helpers over `chrome.bookmarks` (resolve inbox/root, collect folders, ensure folder) |
-| `settings.js` | Storage: settings (sync), API keys / log / corrections (local) |
-| `popup.*` | Toolbar popup: inbox count, Sort now, recent activity with Undo |
+| `manifest.json` | MV3 manifest (v0.2.0) |
+| `background.js` | Service worker: events, debounce, sweep, confidence holds, side panel messages |
+| `classifier.js` | Chrome Built-in AI + Anthropic/OpenAI-compatible backends + local heuristic |
+| `providers.js` | Provider presets and suggested models |
+| `panel-ui.js` | Shared popup / Side Panel rendering |
+| `popup.*` / `sidepanel.*` | Toolbar popup and Side Panel |
 | `options.*` | Settings page |
+| `docs/privacy.html` | Privacy policy for store / GitHub Pages |
+| `STORE_LISTING.md` | Chrome Web Store listing copy |
+| `scripts/package.sh` | Store zip builder |
 
 ## Contributing
 
-Issues and pull requests are welcome. Adding a provider is usually a one-entry change in `providers.js` if it speaks the OpenAI chat-completions format. To hack on it: edit the files, then hit the reload icon on `chrome://extensions` and reopen the popup.
+Issues and pull requests are welcome. Adding a cloud provider is usually a one-entry change in `providers.js` if it speaks OpenAI chat-completions. Edit files, reload on `chrome://extensions`, reopen the popup.
 
 ## License
 

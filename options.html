@@ -30,11 +30,22 @@
     <section>
       <h2>Classifier</h2>
       <div class="field">
-        <label for="provider">AI provider <span class="muted">(optional but recommended)</span></label>
+        <label for="provider">AI provider</label>
         <select id="provider"></select>
-        <p class="hint">Any of these works; pick whatever's cheapest or already in your wallet. Ollama runs models on your own machine for free. Without a provider, Booky uses local keyword and site matching — decent for folders that already have examples, weaker for brand-new categories.</p>
+        <p class="hint" id="providerHint">Chrome Built-in AI runs on-device for free (no API key). Optional cloud providers (Anthropic, OpenAI, Gemini, …) and Ollama are still available if you prefer them. When Built-in AI isn't available, Booky falls back to local keyword/site matching.</p>
       </div>
-      <div class="field">
+
+      <div class="field" id="chromeAiField" hidden>
+        <label>On-device model status</label>
+        <p id="chromeAiStatus" class="hint">Checking…</p>
+        <div class="inline">
+          <button id="downloadChromeAi" type="button" hidden>Download on-device model</button>
+          <button id="testKey" type="button">Test</button>
+        </div>
+        <p class="hint"><span id="keyStatus"></span></p>
+      </div>
+
+      <div class="field" id="modelField">
         <label for="model">Model</label>
         <input type="text" id="model" list="modelSuggestions" spellcheck="false" autocomplete="off">
         <datalist id="modelSuggestions"></datalist>
@@ -44,19 +55,24 @@
         <label for="apiKey">API key <a id="keyUrl" href="#" target="_blank" rel="noopener" class="muted" hidden>get one ↗</a></label>
         <div class="inline">
           <input type="password" id="apiKey" autocomplete="off" spellcheck="false">
-          <button id="testKey" type="button">Test</button>
+          <button id="testCloudKey" type="button">Test</button>
         </div>
-        <p class="hint">Stored only in this browser profile (never synced) and only ever sent to the provider's endpoint below. <span id="keyStatus"></span></p>
+        <p class="hint">Stored only in this browser profile (never synced) and only ever sent to the provider's endpoint below. <span id="cloudKeyStatus"></span></p>
       </div>
-      <div class="field">
+      <div class="field" id="baseUrlField">
         <label for="baseUrl">Endpoint <span class="muted">(advanced)</span></label>
         <input type="text" id="baseUrl" spellcheck="false" autocomplete="off">
         <p class="hint" id="baseUrlHint">Leave blank to use the provider's default. For Ollama, LM Studio, vLLM or any OpenAI-compatible server, put its <code>/v1</code> URL here. Booky asks for permission to reach this host when you save.</p>
       </div>
-      <div class="field">
+      <div class="field" id="examplesField">
         <label for="examplesPerFolder">Example bookmarks shown per folder</label>
         <input type="number" id="examplesPerFolder" min="0" max="30">
-        <p class="hint">More examples help the model understand each folder, at slightly higher cost per sort.</p>
+        <p class="hint">More examples help the model understand each folder. Built-in AI caps this automatically to fit Gemini Nano's smaller context window.</p>
+      </div>
+      <div class="field">
+        <label for="confidenceThreshold">Auto-file confidence threshold</label>
+        <input type="number" id="confidenceThreshold" min="0" max="1" step="0.05">
+        <p class="hint">Suggestions below this score (0–1, default 0.7) stay in Inbox with a one-click button instead of being moved automatically.</p>
       </div>
     </section>
 

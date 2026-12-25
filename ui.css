@@ -64,18 +64,27 @@ input[type="text"], input[type="password"], input[type="number"], select {
   width: 100%;
 }
 
-/* ---------- popup ---------- */
+/* ---------- popup / side panel ---------- */
 body.popup { width: 360px; padding: 12px 14px 10px; }
-.popup header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+body.sidepanel { min-width: 320px; max-width: 480px; margin: 0 auto; padding: 14px 16px 16px; }
+.popup header,
+.sidepanel header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
 .brand { display: flex; align-items: center; gap: 8px; font-size: 14px; }
 .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--off); }
 .dot.on { background: var(--ok); }
 .dot.local { background: var(--warn); }
 .inbox {
-  display: flex; align-items: center; justify-content: space-between;
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
   padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px;
 }
+.inbox-actions { display: flex; flex-direction: column; gap: 6px; align-items: stretch; }
+.inbox-actions button { white-space: nowrap; }
 .big { font-size: 26px; font-weight: 600; line-height: 1; }
+.hint.soft { margin: 0 0 6px; font-size: 12px; color: var(--muted); }
+.log.tall { max-height: none; }
+.log li.held { background: color-mix(in srgb, var(--warn) 8%, transparent); margin: 0 -6px; padding-left: 6px; padding-right: 6px; border-radius: 6px; }
+.chip.suggest { background: var(--accent); color: var(--accent-fg); }
+.pill.hold { background: var(--err-bg); color: var(--err-fg); }
 .note { margin-top: 8px; padding: 8px 10px; border-radius: 6px; background: var(--err-bg); color: var(--err-fg); }
 .log { list-style: none; margin: 0; padding: 0; max-height: 300px; overflow-y: auto; }
 .log li { padding: 7px 0; border-top: 1px solid var(--line); }
@@ -88,7 +97,8 @@ body.popup { width: 360px; padding: 12px 14px 10px; }
 .undo { padding: 2px 8px; font-size: 12px; }
 .pill { font-size: 11px; padding: 1px 6px; border-radius: 10px; background: var(--pill); color: var(--pill-fg); }
 .empty { padding: 8px 0; }
-.popup footer { display: flex; justify-content: space-between; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+.popup footer,
+.sidepanel footer { display: flex; justify-content: space-between; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
 
 .switch { position: relative; width: 34px; height: 18px; display: inline-block; }
 .switch input { opacity: 0; width: 0; height: 0; }
